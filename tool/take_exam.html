@@ -31,6 +31,7 @@
   #list .item.active { background: #ffe9cc; }
   #submitBtn { margin-top: 14px; padding: 12px; font-size: 15px; background: #1a73e8; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
   #submitBtn:hover { background: #1558b3; }
+  #submitBtn:disabled { background: #999; cursor: default; }
   #resultBox { margin-top: 12px; font-size: 14px; white-space: pre-wrap; }
   #nameBox { margin-bottom: 10px; }
   #nameBox input { width: 100%; padding: 6px; font-size: 14px; }
@@ -244,7 +245,9 @@ async function submitExam() {
   localStorage.removeItem(storageKey);
   const box = document.getElementById('resultBox');
   box.textContent = '제출이 완료되었습니다. 수고하셨습니다.\n(채점 결과는 관리자만 확인합니다)';
-  document.getElementById('submitBtn').disabled = true;
+  const btn = document.getElementById('submitBtn');
+  btn.textContent = '제출 완료';
+  btn.disabled = true;
   document.getElementById('answerInput').disabled = true;
 }
 
