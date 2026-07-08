@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>골학 시험 응시</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; margin: 0; display: flex; height: 100vh; }
+  #main { flex: 1; overflow: auto; background: #fafafa; }
+  #canvasWrap { position: relative; display: inline-block; margin: 10px; }
+  #canvasWrap img { display: block; }
+  svg.overlay { position: absolute; top: 0; left: 0; }
+  .hotspot circle { cursor: pointer; }
+  .hotspot.unanswered circle { fill: rgba(0,90,255,0.55); stroke: #003a9e; stroke-width: 2; }
+  .hotspot.answered circle { fill: rgba(0,150,0,0.55); stroke: #063; stroke-width: 2; }
+  .hotspot.active circle { fill: rgba(255,150,0,0.85); stroke: #a05a00; stroke-width: 3; }
+  .hotspot text { font-size: 15px; font-weight: bold; fill: #fff; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  #panel { width: 360px; border-left: 1px solid #ccc; display: flex; flex-direction: column; padding: 14px; background: #fff; }
+  #panel h2 { font-size: 16px; margin: 0 0 4px; }
+  #progress { font-size: 13px; color: #555; margin-bottom: 10px; }
+  #qLabel { font-size: 15px; font-weight: bold; margin-bottom: 6px; }
+  #answerInput { font-size: 17px; padding: 8px; width: 100%; }
+  .row { display: flex; gap: 6px; margin-top: 8px; }
+  .row button { flex: 1; padding: 8px; font-size: 14px; cursor: pointer; }
+  #list { margin-top: 16px; overflow-y: auto; flex: 1; }
+  #list .item { display: flex; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+  #list .item .qnum { flex: 0 0 32px; color: #888; }
+  #list .item .qans { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list .item:hover { background: #f0f0f0; }
+  #list .item.done { color: #063; }
+  #list .item.active { background: #ffe9cc; }
+  #submitBtn { margin-top: 14px; padding: 12px; font-size: 15px; background: #1a73e8; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+  #submitBtn:hover { background: #1558b3; }
+  #resultBox { margin-top: 12px; font-size: 14px; white-space: pre-wrap; }
+  #nameBox { margin-bottom: 10px; }
+  #nameBox input { width: 100%; padding: 6px; font-size: 14px; }
+  .toolbar { display:flex; gap:6px; align-items:center; padding: 8px 10px; position: sticky; top: 0; background: #fafafa; border-bottom: 1px solid #ddd; z-index: 5; }
+  .toolbar button { font-size: 12px; padding: 5px 10px; cursor: pointer; }
+  #zoomLabel { font-size:12px; color:#666; }
+</style>
+</head>
+<body>
+<div id="main">
+  <div class="toolbar">
+    <button onclick="setZoom(0.5)">50%</button>
+    <button onclick="setZoom(0.75)">75%</button>
+    <button onclick="setZoom(1.0)">100%</button>
+    <button onclick="setZoom(1.5)">150%</button>
+    <button onclick="setZoom(2.0)">200%</button>
+    <span id="zoomLabel"></span>
+  </div>
+  <div id="canvasWrap">
+    <img id="examImg" />
+    <svg class="overlay" id="overlay"></svg>
+  </div>
+</div>
+
+<div id="panel">
+  <h2>2026 야편골학 - 버테 플레이트</h2>
+  <div id="nameBox">
+    <input id="studentName" placeholder="학번 / 이름" />
+  </div>
+  <div id="progress"></div>
+  <div id="qLabel">문항을 클릭하세요</div>
+  <input id="answerInput" placeholder="정답 입력 후 Enter" autocomplete="off" disabled />
+  <div class="row">
+    <button onclick="goPrev()">◀ 이전</button>
+    <button onclick="goNext()">다음 ▶</button>
+  </div>
+  <div id="list"></div>
+  <button id="submitBtn" onclick="submitExam()">제출하기</button>
+  <div id="resultBox"></div>
+</div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const id = params.get('id') || 'verte_plate_p1';
+let cands = []; // {number,x,y} - 정답 없는 공개용 데이터
+let answers = {}; // number -> student answer
+let activeNumber = null;
+let imgSize = [0,0];
+
+const storageKey = 'golhak_exam_' + id;
+
+async function init() {
+  const jsonRes = await fetch(`../candidates/${id}.json`);
+  const data = await jsonRes.json();
+  document.getElementById('examImg').src = `../images/${data.blank_image}`;
+  imgSize = data.blank_size;
+
+  // 시험 중에는 번호/좌표만 있는 공개용 파일만 불러온다 (정답 텍스트 없음).
+  // 정답 CSV는 제출 버튼을 누른 순간에만 불러온다 (아래 submitExam 참고).
+  const pubRes = await fetch(`../output/${id}_public.json`);
+  const pubData = await pubRes.json();
+  cands = pubData.sort((a, b) => a.number - b.number);
+
+  const saved = localStorage.getItem(storageKey);
+  if (saved) answers = JSON.parse(saved);
+
+  document.getElementById('overlay').setAttribute('viewBox', `0 0 ${imgSize[0]} ${imgSize[1]}`);
+  document.getElementById('examImg').onload = () => {
+    setZoom(0.6);
+  };
+  renderList();
+  updateProgress();
+}
+
+let zoom = 0.6;
+function setZoom(z) {
+  zoom = z;
+  document.getElementById('zoomLabel').textContent = Math.round(z * 100) + '%';
+  const w = imgSize[0] * z;
+  const h = imgSize[1] * z;
+  document.getElementById('examImg').style.width = w + 'px';
+  document.getElementById('examImg').style.height = h + 'px';
+  document.getElementById('overlay').setAttribute('width', w);
+  document.getElementById('overlay').setAttribute('height', h);
+  redraw();
+}
+
+function redraw() {
+  const svg = document.getElementById('overlay');
+  svg.innerHTML = '';
+  cands.forEach(c => {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    let cls = 'unanswered';
+    if (c.number === activeNumber) cls = 'active';
+    else if (answers[c.number]) cls = 'answered';
+    g.setAttribute('class', 'hotspot ' + cls);
+    g.onclick = () => selectQuestion(c.number);
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', c.x);
+    circle.setAttribute('cy', c.y);
+    circle.setAttribute('r', 16);
+    g.appendChild(circle);
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    text.setAttribute('x', c.x);
+    text.setAttribute('y', c.y);
+    text.textContent = c.number;
+    g.appendChild(text);
+    svg.appendChild(g);
+  });
+}
+
+function selectQuestion(num) {
+  activeNumber = num;
+  const input = document.getElementById('answerInput');
+  input.disabled = false;
+  input.value = answers[num] || '';
+  document.getElementById('qLabel').textContent = `문항 ${num}`;
+  input.focus();
+  redraw();
+  renderList();
+  // 화면에서 해당 지점으로 스크롤
+  const c = cands.find(c => c.number === num);
+  if (c) {
+    document.getElementById('main').scrollTo({left: c.x * zoom - 400, top: c.y * zoom - 300, behavior: 'smooth'});
+  }
+}
+
+document.getElementById('answerInput').addEventListener('input', (e) => {
+  if (activeNumber === null) return;
+  answers[activeNumber] = e.target.value;
+  localStorage.setItem(storageKey, JSON.stringify(answers));
+  redraw();
+  renderList();
+  updateProgress();
+});
+
+// 한글 등 IME 조합 중에 Enter를 누르면 브라우저가 keydown 'Enter'를
+// 조합 확정용/실제 입력용으로 두 번 발생시키는 경우가 있어 중복 방지 처리
+let composing = false;
+let lastEnterAt = 0;
+document.getElementById('answerInput').addEventListener('compositionstart', () => { composing = true; });
+document.getElementById('answerInput').addEventListener('compositionend', () => {
+  composing = false;
+  lastEnterAt = Date.now(); // 조합 종료 직후 따라오는 Enter는 중복으로 취급
+});
+document.getElementById('answerInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (composing || e.isComposing || e.keyCode === 229) return;
+  const now = Date.now();
+  if (now - lastEnterAt < 250) return;
+  lastEnterAt = now;
+  goNext();
+});
+
+function goNext() {
+  if (activeNumber === null) { selectQuestion(cands[0].number); return; }
+  const idx = cands.findIndex(c => c.number === activeNumber);
+  const next = cands[(idx + 1) % cands.length];
+  selectQuestion(next.number);
+}
+function goPrev() {
+  if (activeNumber === null) { selectQuestion(cands[0].number); return; }
+  const idx = cands.findIndex(c => c.number === activeNumber);
+  const prev = cands[(idx - 1 + cands.length) % cands.length];
+  selectQuestion(prev.number);
+}
+
+function renderList() {
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  cands.forEach(c => {
+    const div = document.createElement('div');
+    div.className = 'item' + (answers[c.number] ? ' done' : '') + (c.number === activeNumber ? ' active' : '');
+    const given = answers[c.number] || '';
+    const escaped = given.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    div.innerHTML = `<span class="qnum">${c.number}번</span><span class="qans" title="${escaped}">${escaped}</span>`;
+    div.onclick = () => selectQuestion(c.number);
+    list.appendChild(div);
+  });
+}
+
+function updateProgress() {
+  const done = Object.values(answers).filter(v => v && v.trim()).length;
+  document.getElementById('progress').textContent = `${done} / ${cands.length} 문항 작성`;
+}
+
+// ---- 결과 제출 ----
+// 정답은 이 페이지 어디에도 없다. 학생 답안만 Apps Script 웹앱으로 전송하고,
+// 채점은 그 안(구글 계정 안)에서만 일어난다.
+// 아래 URL은 Apps Script를 배포한 뒤 실제 웹앱 URL로 교체해야 함.
+const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwvxZm8n9TRL-7ZCMWFP_xYIMJEQmIY93jdazyNcE_9cteOKyVRZNJNaa7C20nberwb6g/exec';
+
+async function submitExam() {
+  const name = document.getElementById('studentName').value.trim();
+  if (!name) { alert('학번/이름을 입력하세요.'); return; }
+  if (!confirm('제출하면 답을 더 이상 수정할 수 없습니다. 제출할까요?')) return;
+
+  const payload = JSON.stringify({ examId: id, name, answers });
+
+  try {
+    await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      mode: 'no-cors', // 응답을 읽지 않음 (학생에게 점수 노출 안 함)
+      body: payload,
+    });
+  } catch (err) {
+    console.error('제출 실패', err);
+  }
+
+  localStorage.removeItem(storageKey);
+  const box = document.getElementById('resultBox');
+  box.textContent = '제출이 완료되었습니다. 수고하셨습니다.\n(채점 결과는 관리자만 확인합니다)';
+  document.getElementById('submitBtn').disabled = true;
+  document.getElementById('answerInput').disabled = true;
+}
+
+init();
+</script>
+</body>
+</html>
